@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -26,7 +28,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private val channelId = "ikimiz_partner_channel"
+    private val channelId = PartnerListenerService.CHANNEL_PARTNER
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -36,12 +38,18 @@ class MainActivity : AppCompatActivity() {
             filePathCallback = null
         }
 
-    private val notifPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val permissionsLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     inner class AndroidBridge {
         @JavascriptInterface
         fun showNotification(title: String, body: String) {
+            val openIntent = PendingIntent.getActivity(
+                this@MainActivity,
+                1,
+                Intent(this@MainActivity, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notif = NotificationCompat.Builder(this@MainActivity, channelId)
                 .setSmallIcon(R.drawable.ic_launcher_heart)
@@ -49,8 +57,33 @@ class MainActivity : AppCompatActivity() {
                 .setContentText(body)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
+                .setContentIntent(openIntent)
                 .build()
-            manager.notify((System.currentTimeMillis() % 10000).toInt(), notif)
+            manager.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+        }
+
+        @JavascriptInterface
+        fun saveRoomConfig(firebaseUrl: String, roomCode: String, myRole: String, lastEventId: String) {
+            val prefs = getSharedPreferences(PartnerListenerService.PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("firebaseUrl", firebaseUrl)
+                .putString("roomCode", roomCode)
+                .putString("myRole", myRole)
+                .putString("lastSeenEventId", lastEventId)
+                .apply()
+
+            if (firebaseUrl.isNotBlank() && roomCode.isNotBlank()) {
+                startListenerService()
+            }
+        }
+    }
+
+    private fun startListenerService() {
+        val intent = Intent(this, PartnerListenerService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
         }
     }
 
@@ -59,7 +92,14 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         createNotificationChannel()
-        requestNotificationPermissionIfNeeded()
+        requestRuntimePermissions()
+
+        val prefs = getSharedPreferences(PartnerListenerService.PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getString("firebaseUrl", "").isNullOrBlank() &&
+            !prefs.getString("roomCode", "").isNullOrBlank()
+        ) {
+            startListenerService()
+        }
 
         webView = WebView(this)
         setContentView(webView)
@@ -69,6 +109,7 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             allowFileAccess = true
             allowContentAccess = true
+            mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
@@ -87,6 +128,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 fileChooserLauncher.launch(intent)
                 return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                runOnUiThread {
+                    request?.grant(request.resources)
+                }
             }
         }
 
@@ -112,19 +159,28 @@ class MainActivity : AppCompatActivity() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Sevgilinden gelen anlık etkileşim bildirimleri"
+                enableVibration(true)
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
         }
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    private fun requestRuntimePermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            permissionsLauncher.launch(needed.toTypedArray())
         }
     }
 }
