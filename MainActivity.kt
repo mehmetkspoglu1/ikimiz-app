@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 runOnUiThread {
-                    request?.grant(request.resources)
+                    request?.let { it.grant(it.resources) }
                 }
             }
         }
